@@ -28,8 +28,11 @@ func render() error {
 
 	paintSky(canvas, palette)
 	paintSun(canvas, palette)
+	addSunGlow(canvas, palette)
 	paintMountains(canvas, palette)
 	paintGrid(canvas, palette)
+	addHaze(canvas, palette)
+	addVignette(canvas)
 
 	file, err := os.Create("synthwave_sunset.png")
 	if err != nil {
@@ -166,6 +169,104 @@ func drawLine(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
 	}
 }
 
+func addSunGlow(img *image.RGBA, palette Palette) {
+	centerX := width / 2
+	centerY := int(math.Round(float64(height) * 0.44))
+	coreRadius := int(math.Round(float64(height) * 0.17))
+
+	glowRadius := int(float64(coreRadius) * 1.2)
+
+	for y := centerY - glowRadius; y <= centerY+glowRadius; y++ {
+		if y < 0 || y >= height {
+			continue
+		}
+		if y >= horizonY {
+			continue
+		}
+		for x := centerX - glowRadius; x <= centerX+glowRadius; x++ {
+			if x < 0 || x >= width {
+				continue
+			}
+			dx := float64(x - centerX)
+			dy := float64(y - centerY)
+			dist := math.Sqrt(dx*dx + dy*dy)
+			if dist > float64(glowRadius) {
+				continue
+			}
+
+			norm := dist / float64(glowRadius)
+			glowAlpha := math.Pow(1-norm, 1.3)
+			glow := sampleGradient(palette.Sun, math.Min(norm*1.05, 1))
+			glow.A = uint8(glowAlpha * 55)
+
+			dst := img.RGBAAt(x, y)
+			img.SetRGBA(x, y, blendOver(dst, glow))
+		}
+	}
+}
+
+func addHaze(img *image.RGBA, palette Palette) {
+	hazeBase := palette.Sky[len(palette.Sky)-1]
+
+	for y := 0; y < height; y++ {
+		dist := math.Abs(float64(y-horizonY)) / float64(height)
+		if dist >= 0.2 {
+			continue
+		}
+		alpha := (0.2 - dist) / 0.2
+		haze := hazeBase
+		haze.A = uint8(alpha * 60)
+
+		for x := 0; x < width; x++ {
+			dst := img.RGBAAt(x, y)
+			img.SetRGBA(x, y, blendOver(dst, haze))
+		}
+	}
+}
+
+func addVignette(img *image.RGBA) {
+	cx := float64(width) / 2
+	cy := float64(height) / 2
+	maxRadius := math.Hypot(cx, cy)
+
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			dx := float64(x) - cx
+			dy := float64(y) - cy
+			dist := math.Hypot(dx, dy) / maxRadius
+			intensity := clamp((dist-0.78)/0.22, 0, 1)
+			if intensity <= 0 {
+				continue
+			}
+
+			shadow := color.RGBA{0, 0, 0, uint8(intensity * 80)}
+			dst := img.RGBAAt(x, y)
+			img.SetRGBA(x, y, blendOver(dst, shadow))
+		}
+	}
+}
+
+func blendOver(dst, src color.RGBA) color.RGBA {
+	srcA := float64(src.A) / 255.0
+	invA := 1 - srcA
+	return color.RGBA{
+		R: uint8(float64(src.R)*srcA + float64(dst.R)*invA),
+		G: uint8(float64(src.G)*srcA + float64(dst.G)*invA),
+		B: uint8(float64(src.B)*srcA + float64(dst.B)*invA),
+		A: 255,
+	}
+}
+
+func clamp(v, min, max float64) float64 {
+	if v < min {
+		return min
+	}
+	if v > max {
+		return max
+	}
+	return v
+}
+
 func sampleGradient(stops []color.RGBA, t float64) color.RGBA {
 	if t <= 0 {
 		return stops[0]
@@ -220,11 +321,11 @@ var defaultPaletteSpec = PaletteSpec{
 		"#FFCC00", // bright rim
 		"#FC199A", // outer glow
 	},
-	Ground: "#241B2F", // near black
+	Ground: "#181120", // slightly deeper base
 	Mountains: []string{
-		"#8BA7A7", // near
-		"#241B2F", // far
-		"#200933", // mid
+		"#0F0B1A", // far, cool shadow
+		"#1E1436", // mid, indigo
+		"#5B2E7E", // near, warmer lift
 	},
 	Grid: "#61E2FFB4", // cyan with alpha (0xB4)
 }
