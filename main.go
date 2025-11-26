@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -18,12 +19,17 @@ const (
 var horizonY = int(math.Round(float64(height) * 0.62))
 
 func render() error {
+	palette, err := buildPalette(defaultPaletteSpec)
+	if err != nil {
+		return err
+	}
+
 	canvas := image.NewRGBA(image.Rect(0, 0, width, height))
 
-	paintSky(canvas)
-	paintSun(canvas)
-	paintMountains(canvas)
-	paintGrid(canvas)
+	paintSky(canvas, palette)
+	paintSun(canvas, palette)
+	paintMountains(canvas, palette)
+	paintGrid(canvas, palette)
 
 	file, err := os.Create("synthwave_sunset.png")
 	if err != nil {
@@ -34,15 +40,8 @@ func render() error {
 	return png.Encode(file, canvas)
 }
 
-func paintSky(img *image.RGBA) {
-	stops := []color.RGBA{
-		{17, 12, 47, 255},   // deep indigo
-		{42, 23, 89, 255},   // violet
-		{96, 35, 135, 255},  // magenta-purple
-		{176, 59, 144, 255}, // neon magenta
-		{244, 132, 91, 255}, // warm orange
-	}
-
+func paintSky(img *image.RGBA, palette Palette) {
+	stops := palette.Sky
 	for y := 0; y < horizonY; y++ {
 		t := float64(y) / float64(horizonY-1)
 		// Quantize the gradient to preserve a pixel-art feel.
@@ -54,22 +53,15 @@ func paintSky(img *image.RGBA) {
 	}
 
 	// Below the horizon gets a deep base for silhouettes and the neon grid.
-	ground := color.RGBA{10, 6, 24, 255}
-	draw.Draw(img, image.Rect(0, horizonY, width, height), &image.Uniform{ground}, image.Point{}, draw.Src)
+	draw.Draw(img, image.Rect(0, horizonY, width, height), &image.Uniform{palette.Ground}, image.Point{}, draw.Src)
 }
 
-func paintSun(img *image.RGBA) {
+func paintSun(img *image.RGBA, palette Palette) {
 	centerX := width / 2
 	centerY := int(math.Round(float64(height) * 0.44))
 	radius := int(math.Round(float64(height) * 0.17))
 
-	// Gradient from white-hot center to neon orange edge.
-	sunStops := []color.RGBA{
-		{255, 249, 224, 255},
-		{255, 206, 120, 255},
-		{255, 140, 96, 255},
-		{252, 95, 122, 255},
-	}
+	sunStops := palette.Sun
 
 	for dy := -radius; dy <= radius; dy++ {
 		y := centerY + dy
@@ -94,19 +86,17 @@ func paintSun(img *image.RGBA) {
 	}
 }
 
-func paintMountains(img *image.RGBA) {
-	baseColors := []color.RGBA{
-		{28, 11, 53, 255},  // far layer
-		{45, 12, 79, 255},  // mid layer
-		{73, 17, 110, 255}, // near layer
-	}
-
+func paintMountains(img *image.RGBA, palette Palette) {
+	baseColors := palette.Mountains
 	// Three passes to build parallax layers.
+	heightScales := []float64{0.22, 0.17, 0.12}      // taller in the distance, lower in the foreground
+	roughnesses := []float64{0.0014, 0.0018, 0.0023} // nearer layers get a bit more jagged
+	offsets := []float64{0, 70, 140}
 	for layer := 0; layer < 3; layer++ {
 		col := baseColors[layer]
-		heightScale := 0.12 + float64(layer)*0.06
-		roughness := 0.0016 + float64(layer)*0.0008
-		offset := float64(layer) * 70
+		heightScale := heightScales[layer]
+		roughness := roughnesses[layer]
+		offset := offsets[layer]
 
 		for x := 0; x < width; x++ {
 			peakBase := float64(horizonY) - float64(height)*heightScale
@@ -121,8 +111,8 @@ func paintMountains(img *image.RGBA) {
 	}
 }
 
-func paintGrid(img *image.RGBA) {
-	gridColor := color.RGBA{118, 45, 255, 180}
+func paintGrid(img *image.RGBA, palette Palette) {
+	gridColor := palette.Grid
 	baseSpacing := 90.0
 	vanishX := float64(width) / 2
 	vanishY := float64(horizonY)
@@ -197,6 +187,152 @@ func lerpColor(a, b color.RGBA, t float64) color.RGBA {
 		G: uint8(float64(a.G) + (float64(b.G)-float64(a.G))*t),
 		B: uint8(float64(a.B) + (float64(b.B)-float64(a.B))*t),
 		A: 255,
+	}
+}
+
+// Palette defines all colors used for the scene.
+type Palette struct {
+	Sky       []color.RGBA
+	Sun       []color.RGBA
+	Ground    color.RGBA
+	Mountains []color.RGBA // far to near
+	Grid      color.RGBA
+}
+
+// PaletteSpec lets you drop in hex values (with optional alpha) to build a palette.
+type PaletteSpec struct {
+	Sky       []string
+	Sun       []string
+	Ground    string
+	Mountains []string
+	Grid      string
+}
+
+var defaultPaletteSpec = PaletteSpec{
+	Sky: []string{
+		"#200933", // background
+		"#495495", // deep indigo/blue
+		"#FC199A", // magenta
+		"#FFCC00", // golden top
+	},
+	Sun: []string{
+		"#FFFFFF", // hot center
+		"#FFCC00", // bright rim
+		"#FC199A", // outer glow
+	},
+	Ground: "#241B2F", // near black
+	Mountains: []string{
+		"#8BA7A7", // near
+		"#241B2F", // far
+		"#200933", // mid
+	},
+	Grid: "#61E2FFB4", // cyan with alpha (0xB4)
+}
+
+func buildPalette(spec PaletteSpec) (Palette, error) {
+	toRGBA := func(hexes []string) ([]color.RGBA, error) {
+		out := make([]color.RGBA, len(hexes))
+		for i, h := range hexes {
+			c, err := parseHex(h)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = c
+		}
+		return out, nil
+	}
+
+	sky, err := toRGBA(spec.Sky)
+	if err != nil {
+		return Palette{}, err
+	}
+	sun, err := toRGBA(spec.Sun)
+	if err != nil {
+		return Palette{}, err
+	}
+	mountains, err := toRGBA(spec.Mountains)
+	if err != nil {
+		return Palette{}, err
+	}
+	ground, err := parseHex(spec.Ground)
+	if err != nil {
+		return Palette{}, err
+	}
+	grid, err := parseHex(spec.Grid)
+	if err != nil {
+		return Palette{}, err
+	}
+	if len(mountains) < 3 {
+		return Palette{}, fmt.Errorf("expected at least 3 mountain colors, got %d", len(mountains))
+	}
+
+	return Palette{
+		Sky:       sky,
+		Sun:       sun,
+		Ground:    ground,
+		Mountains: mountains,
+		Grid:      grid,
+	}, nil
+}
+
+func parseHex(s string) (color.RGBA, error) {
+	trimmed := s
+	if len(trimmed) > 0 && trimmed[0] == '#' {
+		trimmed = trimmed[1:]
+	}
+	if len(trimmed) != 6 && len(trimmed) != 8 {
+		return color.RGBA{}, fmt.Errorf("invalid hex color %q", s)
+	}
+
+	var a uint8
+	if len(trimmed) == 6 {
+		a = 255
+	} else {
+		alpha, err := hexPair(trimmed[6], trimmed[7])
+		if err != nil {
+			return color.RGBA{}, err
+		}
+		a = alpha
+	}
+
+	rr, err := hexPair(trimmed[0], trimmed[1])
+	if err != nil {
+		return color.RGBA{}, err
+	}
+	gg, err := hexPair(trimmed[2], trimmed[3])
+	if err != nil {
+		return color.RGBA{}, err
+	}
+	bb, err := hexPair(trimmed[4], trimmed[5])
+	if err != nil {
+		return color.RGBA{}, err
+	}
+
+	return color.RGBA{R: rr, G: gg, B: bb, A: a}, nil
+}
+
+func hexPair(a, b byte) (uint8, error) {
+	v1, ok := fromHexChar(a)
+	if !ok {
+		return 0, fmt.Errorf("invalid hex digit %q", string(a))
+	}
+	v2, ok := fromHexChar(b)
+	if !ok {
+		return 0, fmt.Errorf("invalid hex digit %q", string(b))
+	}
+	return uint8(v1<<4 | v2), nil
+}
+
+func fromHexChar(c byte) (int, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10, true
+	default:
+		return 0, false
 	}
 }
 
