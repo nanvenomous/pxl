@@ -7,7 +7,9 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	"math/rand"
 	"os"
+	"time"
 )
 
 const (
@@ -33,6 +35,7 @@ func render() error {
 	paintGrid(canvas, palette)
 	addHaze(canvas, palette)
 	addVignette(canvas)
+	addGrain(canvas)
 
 	file, err := os.Create("synthwave_sunset.png")
 	if err != nil {
@@ -124,7 +127,8 @@ func paintGrid(img *image.RGBA, palette Palette) {
 	for i := -gridLines; i <= gridLines; i++ {
 		offset := float64(i) * baseSpacing
 		startX := float64(width)/2 + offset
-		drawLine(img, int(startX), height-1, int(vanishX), int(vanishY), gridColor)
+		lineColor := modulateColor(gridColor, 1.0, 1.0)
+		drawLine(img, int(startX), height-1, int(vanishX), int(vanishY), lineColor)
 	}
 
 	// Horizontal grid bands that compress toward the horizon.
@@ -133,7 +137,15 @@ func paintGrid(img *image.RGBA, palette Palette) {
 		t := float64(i) / float64(bands)
 		// Nonlinear spacing for perspective.
 		y := int(vanishY + math.Pow(t, 1.6)*float64(height-1-int(vanishY)))
-		drawLine(img, 0, y, width-1, y, gridColor)
+		alphaScale := 1 - 0.35*t
+		shine := 1.0
+		if i%4 == 0 {
+			shine = 1.35
+		} else if i%7 == 0 {
+			shine = 1.18
+		}
+		lineColor := modulateColor(gridColor, shine, alphaScale)
+		drawLine(img, 0, y, width-1, y, lineColor)
 	}
 }
 
@@ -246,6 +258,21 @@ func addVignette(img *image.RGBA) {
 	}
 }
 
+func addGrain(img *image.RGBA) {
+	src := rand.New(rand.NewSource(time.Now().UnixNano()))
+	b := img.Bounds()
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			noise := src.Intn(5) - 2 // [-2, 2]
+			nR := clampByteFloat(float64(int(c.R) + noise))
+			nG := clampByteFloat(float64(int(c.G) + noise))
+			nB := clampByteFloat(float64(int(c.B) + noise))
+			img.SetRGBA(x, y, color.RGBA{R: nR, G: nG, B: nB, A: c.A})
+		}
+	}
+}
+
 func blendOver(dst, src color.RGBA) color.RGBA {
 	srcA := float64(src.A) / 255.0
 	invA := 1 - srcA
@@ -265,6 +292,19 @@ func clamp(v, min, max float64) float64 {
 		return max
 	}
 	return v
+}
+
+func clampByteFloat(v float64) uint8 {
+	return uint8(clamp(math.Round(v), 0, 255))
+}
+
+func modulateColor(c color.RGBA, brightness, alphaScale float64) color.RGBA {
+	return color.RGBA{
+		R: clampByteFloat(float64(c.R) * brightness),
+		G: clampByteFloat(float64(c.G) * brightness),
+		B: clampByteFloat(float64(c.B) * brightness),
+		A: clampByteFloat(float64(c.A) * alphaScale),
+	}
 }
 
 func sampleGradient(stops []color.RGBA, t float64) color.RGBA {
