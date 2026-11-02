@@ -9,7 +9,6 @@ import (
 	"math"
 	"math/rand"
 	"os"
-	"time"
 )
 
 const (
@@ -29,8 +28,8 @@ func render() error {
 	canvas := image.NewRGBA(image.Rect(0, 0, width, height))
 
 	paintSky(canvas, palette)
-	paintSun(canvas, palette)
 	addSunGlow(canvas, palette)
+	paintSun(canvas, palette)
 	paintMountains(canvas, palette)
 	paintGrid(canvas, palette)
 	addHaze(canvas, palette)
@@ -85,7 +84,8 @@ func paintSun(img *image.RGBA, palette Palette) {
 			if x < 0 || x >= width {
 				continue
 			}
-			dist := math.Sqrt(float64(dx*dx+dy*dy)) / float64(radius)
+			distX := x - centerX
+			dist := math.Sqrt(float64(distX*distX+dy*dy)) / float64(radius)
 			col := sampleGradient(sunStops, dist)
 			img.Set(x, y, col)
 		}
@@ -94,27 +94,73 @@ func paintSun(img *image.RGBA, palette Palette) {
 
 func paintMountains(img *image.RGBA, palette Palette) {
 	baseColors := palette.Mountains
-	// Three passes to build parallax layers.
-	heightScales := []float64{0.22, 0.17, 0.12}      // taller in the distance, lower in the foreground
-	roughnesses := []float64{0.0014, 0.0018, 0.0023} // nearer layers get a bit more jagged
-	offsets := []float64{0, 70, 140}
+	// Piecewise-linear noise produces designed, angular ridges instead of smooth dunes.
+	heightScales := []float64{0.22, 0.16, 0.11}
+	featureWidths := []float64{760, 560, 420}
+	seeds := []int{17, 43, 91}
 	for layer := 0; layer < 3; layer++ {
 		col := baseColors[layer]
 		heightScale := heightScales[layer]
-		roughness := roughnesses[layer]
-		offset := offsets[layer]
+		featureWidth := featureWidths[layer]
+		seed := seeds[layer]
 
 		for x := 0; x < width; x++ {
 			peakBase := float64(horizonY) - float64(height)*heightScale
-			noise := math.Sin(float64(x)*roughness+offset)*0.5 + math.Sin(float64(x)*roughness*2+offset*1.3)*0.3
-			ridge := peakBase + noise*float64(height)*0.08
-			for y := int(ridge); y < height; y++ {
+			broad := angularNoise(float64(x), featureWidth, seed)
+			medium := angularNoise(float64(x), featureWidth*0.38, seed+11)
+			fine := angularNoise(float64(x), featureWidth*0.15, seed+29)
+			profile := broad*0.62 + medium*0.27 + fine*0.11
+			ridge := peakBase + profile*float64(height)*0.085
+
+			// Mountains terminate at the horizon; the neon grid owns the ground plane.
+			for y := int(ridge); y < horizonY; y++ {
 				if y >= 0 && y < height {
 					img.Set(x, y, col)
 				}
 			}
+
+			// Light only ridge faces angled toward the sun, keeping the effect selective.
+			if layer < 2 {
+				nextBroad := angularNoise(float64(x+2), featureWidth, seed)
+				nextMedium := angularNoise(float64(x+2), featureWidth*0.38, seed+11)
+				nextFine := angularNoise(float64(x+2), featureWidth*0.15, seed+29)
+				nextProfile := nextBroad*0.62 + nextMedium*0.27 + nextFine*0.11
+				nextRidge := peakBase + nextProfile*float64(height)*0.085
+				slope := nextRidge - ridge
+				facesSun := (x < width/2 && slope < -0.08) || (x >= width/2 && slope > 0.08)
+				centerFade := 1 - clamp(math.Abs(float64(x-width/2))/(float64(width)*0.48), 0, 1)
+				if facesSun && centerFade > 0 {
+					rim := palette.Sky[len(palette.Sky)-2]
+					rim.A = clampByteFloat((112 - float64(layer)*34) * centerFade)
+					ridgeY := int(ridge)
+					for offset := 0; offset < 2; offset++ {
+						y := ridgeY + offset
+						if y >= 0 && y < horizonY {
+							dst := img.RGBAAt(x, y)
+							img.SetRGBA(x, y, blendOver(dst, rim))
+						}
+					}
+				}
+			}
 		}
 	}
+}
+
+func angularNoise(x, featureWidth float64, seed int) float64 {
+	position := x / featureWidth
+	left := int(math.Floor(position))
+	t := position - float64(left)
+	return hashNoise(left, seed)*(1-t) + hashNoise(left+1, seed)*t
+}
+
+func hashNoise(position, seed int) float64 {
+	v := uint32(position)*0x9E3779B1 + uint32(seed)*0x85EBCA77
+	v ^= v >> 16
+	v *= 0x7FEB352D
+	v ^= v >> 15
+	v *= 0x846CA68B
+	v ^= v >> 16
+	return float64(v)/float64(math.MaxUint32)*2 - 1
 }
 
 func paintGrid(img *image.RGBA, palette Palette) {
@@ -128,7 +174,7 @@ func paintGrid(img *image.RGBA, palette Palette) {
 		offset := float64(i) * baseSpacing
 		startX := float64(width)/2 + offset
 		lineColor := modulateColor(gridColor, 1.0, 1.0)
-		drawLine(img, int(startX), height-1, int(vanishX), int(vanishY), lineColor)
+		drawGridLine(img, int(startX), height-1, int(vanishX), int(vanishY), lineColor)
 	}
 
 	// Horizontal grid bands that compress toward the horizon.
@@ -137,7 +183,7 @@ func paintGrid(img *image.RGBA, palette Palette) {
 		t := float64(i) / float64(bands)
 		// Nonlinear spacing for perspective.
 		y := int(vanishY + math.Pow(t, 1.6)*float64(height-1-int(vanishY)))
-		alphaScale := 1 - 0.35*t
+		alphaScale := 0.55 + 0.45*t
 		shine := 1.0
 		if i%4 == 0 {
 			shine = 1.35
@@ -145,11 +191,11 @@ func paintGrid(img *image.RGBA, palette Palette) {
 			shine = 1.18
 		}
 		lineColor := modulateColor(gridColor, shine, alphaScale)
-		drawLine(img, 0, y, width-1, y, lineColor)
+		drawGridLine(img, 0, y, width-1, y, lineColor)
 	}
 }
 
-func drawLine(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
+func drawGridLine(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
 	dx := int(math.Abs(float64(x1 - x0)))
 	dy := -int(math.Abs(float64(y1 - y0)))
 	sx := 1
@@ -164,7 +210,36 @@ func drawLine(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
 
 	for {
 		if x0 >= 0 && x0 < width && y0 >= 0 && y0 < height {
-			img.Set(x0, y0, col)
+			depth := clamp(float64(y0-horizonY)/float64(height-horizonY), 0, 1)
+			atmosphericFade := smoothstep(0.015, 0.22, depth)
+
+			// A low-alpha under-stroke supplies bloom while preserving a crisp center line.
+			for oy := -2; oy <= 2; oy++ {
+				for ox := -2; ox <= 2; ox++ {
+					distance := math.Hypot(float64(ox), float64(oy))
+					if distance <= 0 || distance > 2.5 {
+						continue
+					}
+					px, py := x0+ox, y0+oy
+					if px < 0 || px >= width || py < horizonY || py >= height {
+						continue
+					}
+					falloff := 1 - distance/2.5
+					glow := col
+					glow.A = clampByteFloat(float64(col.A) * atmosphericFade * falloff * 0.075)
+					if glow.A > 0 {
+						dst := img.RGBAAt(px, py)
+						img.SetRGBA(px, py, blendOver(dst, glow))
+					}
+				}
+			}
+
+			lineColor := col
+			lineColor.A = clampByteFloat(float64(col.A) * atmosphericFade)
+			if lineColor.A > 0 {
+				dst := img.RGBAAt(x0, y0)
+				img.SetRGBA(x0, y0, blendOver(dst, lineColor))
+			}
 		}
 		if x0 == x1 && y0 == y1 {
 			break
@@ -181,12 +256,17 @@ func drawLine(img *image.RGBA, x0, y0, x1, y1 int, col color.RGBA) {
 	}
 }
 
+func smoothstep(edge0, edge1, x float64) float64 {
+	t := clamp((x-edge0)/(edge1-edge0), 0, 1)
+	return t * t * (3 - 2*t)
+}
+
 func addSunGlow(img *image.RGBA, palette Palette) {
 	centerX := width / 2
 	centerY := int(math.Round(float64(height) * 0.44))
 	coreRadius := int(math.Round(float64(height) * 0.17))
 
-	glowRadius := int(float64(coreRadius) * 1.2)
+	glowRadius := int(float64(coreRadius) * 1.55)
 
 	for y := centerY - glowRadius; y <= centerY+glowRadius; y++ {
 		if y < 0 || y >= height {
@@ -207,9 +287,9 @@ func addSunGlow(img *image.RGBA, palette Palette) {
 			}
 
 			norm := dist / float64(glowRadius)
-			glowAlpha := math.Pow(1-norm, 1.3)
+			glowAlpha := math.Pow(1-norm, 1.8)
 			glow := sampleGradient(palette.Sun, math.Min(norm*1.05, 1))
-			glow.A = uint8(glowAlpha * 55)
+			glow.A = uint8(glowAlpha * 52)
 
 			dst := img.RGBAAt(x, y)
 			img.SetRGBA(x, y, blendOver(dst, glow))
@@ -218,7 +298,7 @@ func addSunGlow(img *image.RGBA, palette Palette) {
 }
 
 func addHaze(img *image.RGBA, palette Palette) {
-	hazeBase := palette.Sky[len(palette.Sky)-1]
+	sunsetHaze := palette.Sky[len(palette.Sky)-2]
 
 	for y := 0; y < height; y++ {
 		dist := math.Abs(float64(y-horizonY)) / float64(height)
@@ -226,7 +306,11 @@ func addHaze(img *image.RGBA, palette Palette) {
 			continue
 		}
 		alpha := (0.2 - dist) / 0.2
-		haze := hazeBase
+		haze := sunsetHaze
+		if y > horizonY {
+			groundDepth := clamp(float64(y-horizonY)/(float64(height)*0.2), 0, 1)
+			haze = lerpColor(sunsetHaze, palette.Mountains[1], groundDepth*0.78)
+		}
 		haze.A = uint8(alpha * 60)
 
 		for x := 0; x < width; x++ {
@@ -259,7 +343,8 @@ func addVignette(img *image.RGBA) {
 }
 
 func addGrain(img *image.RGBA) {
-	src := rand.New(rand.NewSource(time.Now().UnixNano()))
+	// A fixed seed keeps exported artwork stable across identical renders.
+	src := rand.New(rand.NewSource(1984))
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
